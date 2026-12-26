@@ -1,0 +1,740 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>HELLDOG - Gamla Stan</title>
+<style>
+  html,body{margin:0;height:100%;background:#050507;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center}
+  canvas{display:block;touch-action:none;user-select:none;-webkit-user-select:none}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Helldog hot dog stand game"></canvas>
+<script>
+'use strict';
+const W = 1280, H = 720;
+const cv = document.getElementById('c');
+let g = cv.getContext('2d');
+let S = 1;
+const TAU = Math.PI * 2;
+const rnd = (a, b) => a + Math.random() * (b - a);
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const kr = n => Math.round(n).toString().replace(/\B(?=(\d{3})+$)/g, ' ') + ' kr';
+
+/* ---------- The menu, as printed on the real cart ---------- */
+const FOOD = {
+  jumbo:  {name:'JUMBO',         sub:'okryddad korv',         price:40, night:1, key:'1', col:'#c9743f', heat:0},
+  texas:  {name:'TEXAS HOT',     sub:'lätt kryddad korv',     price:50, night:1, key:'2', col:'#b8432a', heat:1},
+  atom:   {name:'ATOM',          sub:'mycket stark korv',     price:60, night:2, key:'3', col:'#8f1d14', heat:2},
+  heaven: {name:'HEAVEN BURGER', sub:'hamburgare helt enkelt',price:70, night:3, key:'4', col:'#6b3a1e', heat:0, burger:1},
+  spicy:  {name:'SPICY BURGER',  sub:'stark hamburgare',      price:80, night:4, key:'5', col:'#8a2a16', heat:1, burger:1},
+  hell:   {name:'HELL BURGER',   sub:'sjukt stark',           price:95, night:5, key:'6', col:'#5c0d08', heat:3, burger:1},
+};
+const SAUCE = {
+  ketchup:{name:'KETCHUP', sub:'',              price:5,  night:1, key:'Q', col:'#d3181f'},
+  senap:  {name:'SENAP',   sub:'mustard',       price:5,  night:1, key:'W', col:'#f2c418'},
+  chili:  {name:'CHILI',   sub:'hot sauce',     price:10, night:2, key:'E', col:'#ff5a00'},
+};
+const ALL = {...FOOD, ...SAUCE};
+const IDS = Object.keys(ALL);
+
+const UPG = [
+  {id:'meat',  name:'LESS SH*T, MORE MEAT', desc:'+15% on every sale',        base:4000},
+  {id:'calm',  name:'MUSIC TRIVIA',         desc:'Customers wait 15% longer', base:3000},
+  {id:'mask',  name:'BETTER GAS MASK',      desc:'HELL MODE lasts +1.5 s',    base:5000},
+  {id:'live',  name:'GO VIRAL',             desc:'More jackpot tips',         base:6000},
+  {id:'hours', name:'OPEN LATER',           desc:'+5 s every night',          base:7000},
+];
+
+/* ---------- Save ---------- */
+const KEY = 'helldog-save-v1';
+const fresh = () => ({night:1, cash:0, best:0, shirts:0, bestCombo:0, up:{meat:0,calm:0,mask:0,live:0,hours:0}, mute:false});
+let save = fresh();
+try {
+  const o = JSON.parse(localStorage.getItem(KEY));
+  if (o) save = {...fresh(), ...o, up:{...fresh().up, ...o.up}};
+} catch (e) {}
+const store = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch (e) {} };
+
+/* ---------- Audio (all synthesised) ---------- */
+let AC = null, master, noiseBuf, nextStep = 0, step = 0;
+function audioInit() {
+  if (AC) { if (AC.state === 'suspended') AC.resume(); return; }
+  const C = window.AudioContext || window.webkitAudioContext;
+  if (!C) return;
+  AC = new C();
+  master = AC.createGain();
+  master.gain.value = save.mute ? 0 : 0.5;
+  const comp = AC.createDynamicsCompressor();
+  master.connect(comp); comp.connect(AC.destination);
+  noiseBuf = AC.createBuffer(1, AC.sampleRate * 0.5, AC.sampleRate);
+  const d = noiseBuf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  nextStep = AC.currentTime + 0.1;
+}
+function tone(f, len, type = 'square', vol = 0.2, slide = 0, at = 0) {
+  if (!AC) return;
+  const t = AC.currentTime + at, o = AC.createOscillator(), a = AC.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(20, f + slide), t + len);
+  a.gain.setValueAtTime(vol, t); a.gain.exponentialRampToValueAtTime(0.0008, t + len);
+  o.connect(a); a.connect(master); o.start(t); o.stop(t + len + 0.02);
+}
+function noise(len, freq, vol = 0.2, at = 0, type = 'bandpass') {
+  if (!AC) return;
+  const t = AC.currentTime + at, s = AC.createBufferSource(), f = AC.createBiquadFilter(), a = AC.createGain();
+  s.buffer = noiseBuf; f.type = type; f.frequency.value = freq;
+  a.gain.setValueAtTime(vol, t); a.gain.exponentialRampToValueAtTime(0.0008, t + len);
+  s.connect(f); f.connect(a); a.connect(master); s.start(t); s.stop(t + Math.min(len, 0.48));
+}
+const SCALE = [0, 3, 5, 7, 10, 12, 15, 17, 19, 22, 24, 27];
+const sfx = {
+  tap(n) { tone(330 * Math.pow(2, SCALE[Math.min(n, 11)] / 12), 0.12, 'triangle', 0.35); noise(0.06, 3000, 0.12); },
+  serve(n) { const b = 330 * Math.pow(2, SCALE[Math.min(n, 11)] / 12);
+    tone(b, 0.1, 'square', 0.13); tone(b * 1.25, 0.1, 'square', 0.13, 0, 0.05); tone(b * 1.5, 0.22, 'square', 0.15, 0, 0.1);
+    tone(1900, 0.12, 'sine', 0.2, 700, 0.1); },
+  bad() { tone(150, 0.25, 'sawtooth', 0.25, -80); noise(0.12, 400, 0.2); },
+  jackpot() { for (let i = 0; i < 9; i++) tone(660 * Math.pow(2, [0,4,7,12,16,19,24,28,31][i] / 12), 0.2, 'square', 0.12, 0, i * 0.055); },
+  hell() { tone(70, 1.1, 'sawtooth', 0.4, 380); noise(0.48, 900, 0.5); tone(440, 0.5, 'square', 0.12, 440, 0.25); },
+  tick() { tone(900, 0.05, 'square', 0.14); },
+  buy() { tone(523, 0.09, 'square', 0.15); tone(784, 0.2, 'square', 0.15, 0, 0.08); },
+  bite() { noise(0.09, 1400, 0.35); tone(rnd(180, 230), 0.07, 'sawtooth', 0.14, -60); },
+  whistle() { tone(2300, 0.5, 'square', 0.12, 150); tone(2350, 0.5, 'square', 0.1); },
+};
+const RIFF = [0,0,-1,0, 3,-1,0,0, -1,0,5,-1, 6,5,3,-1];
+function music() {
+  if (!AC || save.mute || AC.state !== 'running') return;
+  if (nextStep < AC.currentTime - 0.3) nextStep = AC.currentTime + 0.05;
+  const hot = state === 'play' && hell > 0, active = (state === 'play' || state === 'challenge') && !paused;
+  const len = 60 / (hot ? 168 : 132) / 4;
+  while (nextStep < AC.currentTime + 0.12) {
+    const at = nextStep - AC.currentTime, s = step % 16;
+    if (active) {
+      if (s % 4 === 0 || (hot && s % 2 === 0)) tone(130, 0.14, 'sine', 0.5, -95, at);
+      if (s % 8 === 4) noise(0.14, 1800, 0.28, at);
+      if (s % 2 === 0) noise(0.03, 8000, 0.09, at, 'highpass');
+      const n = RIFF[s];
+      if (n >= 0) { const f = 55 * Math.pow(2, n / 12); tone(f, len * 1.6, 'sawtooth', 0.15, 0, at); tone(f * 1.5, len * 1.4, 'sawtooth', 0.07, 0, at); }
+    }
+    step++; nextStep += len;
+  }
+}
+
+/* ---------- Drawing helpers ---------- */
+function rr(x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+function txt(s, x, y, size, col = '#fff', align = 'center', o = {}) {
+  g.font = `${o.w || ''} ${size}px ${o.f || 'Impact,"Arial Black",sans-serif'}`;
+  g.textAlign = align; g.textBaseline = o.base || 'middle';
+  if (o.stroke) { g.lineJoin = 'round'; g.lineWidth = o.lw || size / 6; g.strokeStyle = o.stroke; g.strokeText(s, x, y, o.max); }
+  g.fillStyle = col; g.fillText(s, x, y, o.max);
+}
+const SANS = '"Segoe UI",Arial,sans-serif';
+function lg(x0, y0, x1, y1, ...stops) {
+  const l = g.createLinearGradient(x0, y0, x1, y1);
+  stops.forEach((c, i) => l.addColorStop(i / (stops.length - 1), c));
+  return l;
+}
+function glow(x, y, r, col, a = 1) {
+  const q = g.createRadialGradient(x, y, 0, x, y, r);
+  q.addColorStop(0, col); q.addColorStop(1, 'rgba(0,0,0,0)');
+  g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha *= a; g.fillStyle = q;
+  g.fillRect(x - r, y - r, r * 2, r * 2); g.restore();
+}
+function flame(x, y, w, h, t, a = 1) {
+  g.save(); g.globalAlpha *= a;
+  for (const [k, col] of [[1, '#d92b04'], [0.68, '#ff8a00'], [0.36, '#ffe45c']]) {
+    const s = Math.sin(t * 9 + x) * w * 0.12, fw = w * k / 2, fh = h * k * (1 + 0.12 * Math.sin(t * 13 + x * 2));
+    g.fillStyle = col; g.beginPath(); g.moveTo(x - fw, y);
+    g.bezierCurveTo(x - fw * 1.3, y - fh * 0.45, x - fw * 0.2 + s, y - fh * 0.55, x + s, y - fh);
+    g.bezierCurveTo(x + fw * 0.4 + s, y - fh * 0.55, x + fw * 1.3, y - fh * 0.4, x + fw, y);
+    g.quadraticCurveTo(x, y + h * 0.12, x - fw, y); g.fill();
+  }
+  g.restore();
+}
+function sausage(x, y, len, th, col, rot = 0) {
+  g.save(); g.translate(x, y); g.rotate(rot); g.lineCap = 'round';
+  const path = () => { g.beginPath(); g.moveTo(-len / 2, 0); g.quadraticCurveTo(0, th * 0.55, len / 2, 0); };
+  path(); g.lineWidth = th; g.strokeStyle = 'rgba(0,0,0,.45)'; g.stroke();
+  path(); g.lineWidth = th * 0.86; g.strokeStyle = col; g.stroke();
+  g.translate(0, -th * 0.2); path(); g.lineWidth = th * 0.16; g.strokeStyle = 'rgba(255,255,255,.4)'; g.stroke();
+  g.restore();
+}
+/* items = sauces already on the food */
+function drawFood(id, x, y, s, sauces = []) {
+  const f = FOOD[id];
+  g.save(); g.translate(x, y); g.scale(s, s);
+  if (f.burger) {
+    g.fillStyle = '#b8712c'; rr(-34, 10, 68, 15, [3, 3, 11, 11]); g.fill();
+    g.fillStyle = f.col; rr(-37, -1, 74, 13, 6); g.fill();
+    g.fillStyle = '#ffc62e'; g.beginPath(); g.moveTo(-34, -2); g.lineTo(34, -2); g.lineTo(20, 7); g.lineTo(8, -1); g.lineTo(-8, 8); g.lineTo(-20, -1); g.fill();
+    g.fillStyle = '#4d9a2c'; g.beginPath(); g.moveTo(-38, -4);
+    for (let i = 0; i < 8; i++) g.quadraticCurveTo(-33 + i * 9.5, i % 2 ? -10 : 2, -28.5 + i * 9.5, -4);
+    g.lineTo(36, -9); g.lineTo(-37, -9); g.fill();
+    sauces.forEach((k, i) => { g.fillStyle = SAUCE[k].col; rr(-32 + i * 22, -8, 20, 9, 4); g.fill(); });
+    g.fillStyle = lg(0, -34, 0, -6, '#eeb25c', '#b86f2a'); g.beginPath(); g.moveTo(-36, -7);
+    g.bezierCurveTo(-36, -44, 36, -44, 36, -7); g.closePath(); g.fill();
+    g.fillStyle = '#fff0c8'; for (const [a, b] of [[-17, -21], [-4, -28], [11, -25], [21, -16], [2, -17]]) { g.beginPath(); g.ellipse(a, b, 2.8, 1.7, 0.5, 0, TAU); g.fill(); }
+  } else {
+    g.fillStyle = '#c07a33'; rr(-42, -8, 84, 27, 14); g.fill();
+    sausage(0, -4, 86, 20, f.col);
+    g.fillStyle = lg(0, 0, 0, 22, '#f0bd70', '#c98339'); rr(-43, 1, 86, 21, 11); g.fill();
+    sauces.forEach((k, i) => {
+      g.strokeStyle = SAUCE[k].col; g.lineWidth = 4.5; g.lineCap = 'round'; g.beginPath();
+      for (let a = -34; a <= 34; a += 3) { const yy = -8 + i * 3 + Math.sin(a * 0.42 + i * 2) * 4; a === -34 ? g.moveTo(a, yy) : g.lineTo(a, yy); }
+      g.stroke();
+    });
+  }
+  g.restore();
+}
+function drawSauce(id, x, y, s) {
+  const c = SAUCE[id].col;
+  g.save(); g.translate(x, y); g.scale(s, s);
+  if (id === 'chili') {                                    // small dark bottle, orange label
+    g.fillStyle = '#17120f'; rr(-13, -14, 26, 46, 6); g.fill(); rr(-6, -30, 12, 20, 3); g.fill();
+    g.fillStyle = '#c9a227'; rr(-7, -36, 14, 9, 2); g.fill();
+    g.fillStyle = c; g.fillRect(-13, -4, 26, 24); flame(0, 18, 14, 19, 1);
+  } else {                                                  // pump jar
+    g.fillStyle = lg(-20, 0, 20, 0, c, c, 'rgba(0,0,0,.6)'); g.fillStyle = c; rr(-20, -12, 40, 44, 8); g.fill();
+    g.fillStyle = 'rgba(0,0,0,.18)'; rr(6, -12, 14, 44, 8); g.fill();
+    g.fillStyle = 'rgba(255,255,255,.35)'; rr(-15, -7, 5, 32, 3); g.fill();
+    g.fillStyle = '#e9e6df'; rr(-13, -19, 26, 9, 3); g.fill(); g.fillRect(-3, -34, 6, 16); rr(-20, -38, 27, 7, 3); g.fill();
+  }
+  g.restore();
+}
+const drawItem = (id, x, y, s, sc) => FOOD[id] ? drawFood(id, x, y, s, sc) : drawSauce(id, x, y, s);
+
+/* The HELL [dog] DOG emblem: beast face, sausage in jaws, two blades */
+function logo(x, y, s) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  const fire = lg(0, -34, 0, 36, '#ffe35a', '#ff9a1f', '#c62a08');
+  for (const d of [-1, 1]) {                                // blades
+    g.save(); g.scale(d, 1); g.fillStyle = lg(0, 0, 150, 60, '#ffb347', '#7c1505'); g.strokeStyle = '#2a0500'; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(22, 22); g.quadraticCurveTo(88, 28, 118, 34); g.lineTo(114, 24); g.lineTo(150, 66);
+    g.quadraticCurveTo(92, 50, 24, 36); g.closePath(); g.fill(); g.stroke();
+    g.beginPath(); g.moveTo(26, -28); g.lineTo(112, -46); g.lineTo(84, -30); g.lineTo(30, -18); g.closePath(); g.fill(); g.stroke();
+    g.restore();
+  }
+  g.font = '56px Impact,"Arial Black",sans-serif'; g.textBaseline = 'middle'; g.lineJoin = 'miter';
+  for (const [t, a, px] of [['HELL', 'right', -42], ['DOG', 'left', 42]]) {
+    g.textAlign = a; g.lineWidth = 9; g.strokeStyle = '#1c0300'; g.strokeText(t, px, 2);
+    g.lineWidth = 3; g.strokeStyle = '#ff7a1a'; g.strokeText(t, px, 2); g.fillStyle = fire; g.fillText(t, px, 2);
+  }
+  g.strokeStyle = '#2a0800'; g.lineWidth = 3; g.fillStyle = fire; g.lineJoin = 'round';
+  g.beginPath();                                            // shaggy head
+  const p = [[-40,-44],[-22,-40],[0,-47],[22,-40],[40,-44],[41,-22],[48,-6],[40,4],[42,18],[28,24],[18,36],[0,40],[-18,36],[-28,24],[-42,18],[-40,4],[-48,-6],[-41,-22]];
+  p.forEach((q, i) => i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])); g.closePath(); g.fill(); g.stroke();
+  g.fillStyle = '#2a0800';
+  for (const d of [-1, 1]) {
+    g.beginPath(); g.moveTo(d * 6, -9); g.lineTo(d * 29, -21); g.lineTo(d * 25, -6); g.closePath(); g.fill();
+    g.beginPath(); g.moveTo(d * 34, -38); g.lineTo(d * 24, -34); g.lineTo(d * 34, -26); g.fill();
+    g.beginPath(); g.moveTo(d * 40, 2); g.lineTo(d * 24, 4); g.lineTo(d * 36, 9); g.fill();
+  }
+  g.fillStyle = '#fff6b0'; for (const d of [-1, 1]) { g.beginPath(); g.arc(d * 19, -12, 3, 0, TAU); g.fill(); }
+  g.fillStyle = '#2a0800'; g.beginPath(); g.moveTo(-10, -2); g.lineTo(10, -2); g.lineTo(4, 8); g.lineTo(-4, 8); g.fill();
+  rr(-27, 10, 54, 22, 9); g.fill();
+  sausage(0, 21, 78, 15, '#d9601f');
+  g.fillStyle = '#fff'; for (const d of [-18, -7, 7, 18]) { g.beginPath(); g.moveTo(d - 4, 10); g.lineTo(d + 4, 10); g.lineTo(d, 21); g.fill(); }
+  g.restore();
+}
+
+/* ---------- Static scene, cached ---------- */
+let layBack, layFront;
+function menuPanel(x, y, w, h, rows, seed) {               // flame poster with the heat thermometer
+  g.save(); rr(x, y, w, h, 0); g.clip(); g.fillStyle = '#0a0808'; g.fillRect(x, y, w, h);
+  for (let i = 0; i < 5; i++) flame(x + w * 0.62 + i * 11, y + h + 6, 30, 85 + (i * 37 + seed * 13) % 60, i + seed, 0.5);
+  g.strokeStyle = '#cfcac4'; g.lineWidth = 3; g.beginPath(); g.moveTo(x + 13, y + 4); g.lineTo(x + 13, y + h - 20); g.stroke();
+  g.strokeStyle = '#a3221a'; g.lineWidth = 1; for (let i = 0; i < 18; i++) { g.beginPath(); g.moveTo(x + 4, y + 8 + i * 7); g.lineTo(x + 9, y + 8 + i * 7); g.stroke(); }
+  rows.forEach((id, i) => {
+    const f = FOOD[id], yy = y + 24 + i * 40;
+    g.fillStyle = '#d8d4cd'; g.beginPath(); g.arc(x + 13, yy + 2, 7, 0, TAU); g.fill();
+    g.fillStyle = f.col; g.beginPath(); g.arc(x + 13, yy + 2, 4.5, 0, TAU); g.fill();
+    txt(f.name, x + 25, yy - 3, 16, '#ffc62e', 'left', {stroke:'#000', lw:3});
+    txt(f.sub, x + 25, yy + 11, 9, '#fff', 'left', {f:SANS, w:'bold', stroke:'#000', lw:2});
+  });
+  txt('VÅGAR DU? HELLDOG UTMANAR', x + 5, y + h - 9, 9, '#d8d4cd', 'left', {f:SANS, w:'bold', stroke:'#000', lw:2});
+  g.restore();
+}
+function paintBack() {
+  g.fillStyle = lg(0, 0, 0, 400, '#04050c', '#0b1230', '#1c2348'); g.fillRect(0, 0, W, H);
+  let sd = 7; const R = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
+  g.fillStyle = '#fff'; for (let i = 0; i < 60; i++) { g.globalAlpha = R() * 0.6; g.fillRect(R() * W, R() * 200, 1.6, 1.6); } g.globalAlpha = 1;
+  // Slussen / Södermalm skyline
+  for (let x = 0, i = 0; x < W; i++) {
+    const w = 46 + R() * 60, h = 70 + R() * 75;
+    g.fillStyle = ['#12131f', '#171522', '#0f121d'][i % 3]; g.fillRect(x, 385 - h, w, h);
+    g.beginPath(); g.moveTo(x - 3, 385 - h); g.lineTo(x + w / 2, 385 - h - 20 - R() * 14); g.lineTo(x + w + 3, 385 - h); g.fill();
+    for (let a = x + 8; a < x + w - 8; a += 13) for (let b = 393 - h; b < 370; b += 18) if (R() < 0.42) { g.fillStyle = R() < 0.8 ? '#ffc766' : '#ff8d4a'; g.globalAlpha = 0.35 + R() * 0.6; g.fillRect(a, b, 5, 8); g.globalAlpha = 1; }
+    x += w;
+  }
+  // church spire of Gamla stan
+  g.fillStyle = '#0c0d18'; g.fillRect(868, 215, 34, 170); g.beginPath(); g.moveTo(862, 217); g.lineTo(885, 95); g.lineTo(908, 217); g.fill();
+  // pub on the right with red-lit facade
+  g.fillStyle = '#22100f'; g.beginPath(); g.moveTo(1095, 40); g.lineTo(W, 0); g.lineTo(W, 470); g.lineTo(1095, 440); g.fill();
+  for (const x of [1112, 1168, 1226]) { g.fillStyle = lg(0, 60, 0, 250, '#ff2a1c', '#5d0c08'); g.fillRect(x, 65, 11, 190); glow(x + 5, 130, 85, '#a3160c', 0.7); }
+  g.fillStyle = '#0b0708'; for (const x of [1133, 1190]) { rr(x, 90, 26, 75, [13, 13, 0, 0]); g.fill(); rr(x, 185, 26, 60, 2); g.fill(); }
+  g.fillStyle = '#17351f'; g.beginPath(); g.moveTo(1085, 268); g.lineTo(W, 250); g.lineTo(W, 318); g.lineTo(1062, 318); g.fill();
+  txt('GAMLA STAN PUB', 1180, 294, 22, '#ffe08a', 'center', {max:180});
+  g.fillStyle = lg(0, 318, 0, 450, '#8a4a18', '#2c1409'); g.fillRect(1095, 318, 185, 125);
+  for (let i = 0; i < 13; i++) { const x = 1070 + i * 17, y = 326 + Math.sin(i * 0.9) * 6; g.fillStyle = '#fff1b8'; g.beginPath(); g.arc(x, y, 3, 0, TAU); g.fill(); glow(x, y, 20, '#c07a20', 0.8); }
+  // quay wall + cobbles
+  g.fillStyle = '#2b2a30'; g.fillRect(0, 385, 1095, 34);
+  g.fillStyle = lg(0, 415, 0, 600, '#1d1b21', '#322b2b'); g.fillRect(0, 415, W, 185);
+  for (let r = 0; r < 12; r++) for (let x = -20 + (r % 2) * 17; x < W; x += 34) { g.fillStyle = `rgba(${150 + R() * 60},${120 + R() * 40},100,${0.04 + R() * 0.08})`; rr(x, 419 + r * 15, 31, 12, 4); g.fill(); }
+  // street lamp
+  g.fillStyle = '#0c0c10'; g.fillRect(1012, 120, 6, 320); g.fillRect(975, 118, 43, 5); g.fillStyle = '#fff3c4'; g.beginPath(); g.ellipse(980, 127, 13, 6, 0, 0, TAU); g.fill(); glow(980, 127, 120, '#b98a35', 0.85);
+
+  // ---- trailer: interior ----
+  glow(440, 250, 470, '#6d7590', 0.55);
+  g.fillStyle = '#f5f7fa'; rr(112, 88, 656, 260, 26); g.fill();
+  g.fillStyle = lg(0, 88, 0, 130, '#ffffff', '#dfe5ee'); g.fillRect(130, 88, 620, 40);
+  g.fillStyle = '#0c1230'; g.fillRect(240, 128, 400, 112);              // rear opening to the night
+  for (let i = 0; i < 46; i++) { g.fillStyle = pick2(['#ffc766', '#ff8d4a', '#ff4d4d', '#ffe9b0'], i); g.globalAlpha = 0.35 + R() * 0.6; g.beginPath(); g.arc(244 + R() * 392, 176 + R() * 58, 1 + R() * 2.6, 0, TAU); g.fill(); } g.globalAlpha = 1;
+  g.fillStyle = '#1a1a20'; for (const x of [158, 672]) { rr(x, 138, 56, 90, [28, 28, 0, 0]); g.fill(); }
+  g.fillStyle = '#c4cad4'; g.fillRect(136, 236, 608, 5);
+  g.strokeStyle = '#e9f0a0'; g.lineWidth = 2.5; g.beginPath(); g.moveTo(222, 126); g.quadraticCurveTo(440, 144, 660, 126); g.stroke();
+  for (const x of [262, 610]) { g.fillStyle = '#fff'; rr(x - 16, 97, 32, 13, 4); g.fill(); glow(x, 104, 85, '#8d97b5', 0.8); }
+  g.fillStyle = '#17171b'; rr(136, 172, 72, 84, 4); g.fill(); g.fillStyle = '#55555c'; g.fillRect(143, 179, 58, 70);   // the amp
+  g.fillStyle = '#26262b'; for (const y of [198, 230]) { g.beginPath(); g.arc(172, y, 14, 0, TAU); g.fill(); }
+  maskIcon(232, 176, 0.5);                                              // gas mask on its hook
+  g.fillStyle = '#29417e'; rr(410, 91, 60, 24, 2); g.fill(); txt('LIVE STREAMING', 440, 103, 9, '#fff', 'center', {f:SANS, w:'bold', max:54});
+}
+const pick2 = (a, i) => a[i % a.length];
+function maskIcon(x, y, s) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  g.strokeStyle = '#131313'; g.lineWidth = 8; g.beginPath(); g.moveTo(-30, -30); g.lineTo(0, -48); g.lineTo(30, -30); g.stroke();
+  g.fillStyle = '#131313'; g.beginPath(); g.ellipse(0, 0, 39, 44, 0, 0, TAU); g.fill();
+  g.fillStyle = 'rgba(120,235,60,.82)'; g.beginPath(); g.ellipse(0, -4, 33, 35, 0, 0, TAU); g.fill();
+  g.fillStyle = 'rgba(255,255,255,.5)'; g.beginPath(); g.ellipse(-14, -18, 8, 13, 0.5, 0, TAU); g.fill();
+  g.fillStyle = '#1b1b1b'; for (const d of [-1, 1]) { g.beginPath(); g.arc(d * 32, 27, 14, 0, TAU); g.fill(); }
+  g.fillStyle = '#c9ccc5'; g.beginPath(); g.arc(0, 26, 17, 0, TAU); g.fill(); g.fillStyle = '#141414'; g.beginPath(); g.arc(0, 26, 11, 0, TAU); g.fill();
+  g.restore();
+}
+function paintFront() {
+  // hatch, propped open
+  g.fillStyle = lg(0, 46, 0, 92, '#4b4d50', '#8c8f92'); g.beginPath(); g.moveTo(92, 46); g.lineTo(788, 46); g.lineTo(762, 88); g.lineTo(118, 88); g.closePath(); g.fill();
+  g.strokeStyle = '#33353a'; g.lineWidth = 3; g.stroke(); g.beginPath(); g.moveTo(440, 46); g.lineTo(440, 88); g.stroke();
+  g.strokeStyle = '#1b1b1f'; g.lineWidth = 5; for (const d of [-1, 1]) { g.beginPath(); g.moveTo(440 + d * 336, 50); g.lineTo(440 + d * 306, 150); g.stroke(); }
+  // glass display
+  g.fillStyle = '#b9bec5'; g.fillRect(318, 252, 440, 9);
+  g.fillStyle = '#3a3c42'; g.fillRect(318, 261, 440, 70); g.fillStyle = lg(0, 261, 0, 331, 'rgba(255,240,210,.55)', 'rgba(120,90,60,.35)'); g.fillRect(318, 261, 440, 70);
+  const pile = (x, col) => { for (const [a, b] of [[0, 14], [16, 14], [-14, 14], [2, 5], [12, -3]]) sausage(x + a, 306 + b - 6, 62, 14, col, -0.1); };
+  pile(376, FOOD.jumbo.col); pile(478, FOOD.texas.col); pile(580, FOOD.atom.col);
+  g.fillStyle = '#111'; rr(645, 298, 98, 28, 4); g.fill(); for (let i = 0; i < 3; i++) { g.fillStyle = '#6b3a1e'; rr(653 + i * 29, 295, 25, 11, 5); g.fill(); }
+  g.fillStyle = 'rgba(255,255,255,.13)'; g.beginPath(); g.moveTo(345, 261); g.lineTo(420, 261); g.lineTo(370, 331); g.lineTo(318, 331); g.lineTo(318, 300); g.fill();
+  g.fillStyle = '#d6dae0'; g.fillRect(318, 328, 440, 5);
+  g.fillStyle = '#d9d3c4'; rr(290, 252, 30, 82, 6); g.fill(); g.fillStyle = '#8f8a7e'; rr(296, 262, 18, 36, 3); g.fill();  // napkin box
+  // red arched ends
+  g.lineCap = 'butt';
+  for (const d of [-1, 1]) {
+    const e = 440 + d * 352;
+    const path = () => { g.beginPath(); g.moveTo(440 + d * 306, 70); g.bezierCurveTo(e, 98, e, 200, e, 270); g.lineTo(e, 536); };
+    path(); g.lineWidth = 42; g.strokeStyle = '#4e060a'; g.stroke(); path(); g.lineWidth = 34; g.strokeStyle = '#b5121b'; g.stroke();
+    g.save(); g.translate(-7, 0); path(); g.lineWidth = 6; g.strokeStyle = 'rgba(255,130,120,.55)'; g.stroke(); g.restore();
+  }
+  // banner
+  g.fillStyle = '#0a080a'; g.fillRect(108, 344, 664, 172);
+  menuPanel(112, 348, 122, 164, ['atom', 'texas', 'jumbo'], 1); menuPanel(236, 348, 122, 164, ['hell', 'spicy', 'heaven'], 4);
+  menuPanel(524, 348, 122, 164, ['atom', 'texas', 'jumbo'], 2); menuPanel(648, 348, 122, 164, ['hell', 'spicy', 'heaven'], 6);
+  logo(441, 392, 0.52);
+  txt('BOKA MIG FÖR ERA FESTER', 441, 448, 12, '#fff', 'center', {f:SANS, w:'bold'}); txt('www.helldog.se', 441, 466, 13, '#fff', 'center', {f:SANS, w:'bold'});
+  // shelf
+  g.fillStyle = '#6e7278'; g.fillRect(72, 334, 736, 12); g.fillStyle = '#c3c7cc'; g.fillRect(72, 332, 736, 4);
+  drawSauce('ketchup', 134, 292, 1.25); drawSauce('senap', 188, 297, 1.08); drawSauce('chili', 232, 302, 0.92); drawSauce('chili', 262, 304, 0.84);
+  // wheel + fender
+  g.fillStyle = '#0b0b0d'; g.fillRect(108, 516, 664, 14);
+  g.fillStyle = '#0a0a0c'; g.beginPath(); g.arc(441, 536, 45, 0, TAU); g.fill(); g.fillStyle = '#4d4a48'; g.beginPath(); g.arc(441, 536, 25, 0, TAU); g.fill();
+  g.fillStyle = '#1e1c1c'; for (let i = 0; i < 6; i++) { g.beginPath(); g.arc(441 + Math.cos(i * TAU / 6) * 16, 536 + Math.sin(i * TAU / 6) * 16, 4, 0, TAU); g.fill(); }
+  g.strokeStyle = '#a9adb3'; g.lineWidth = 7; g.beginPath(); g.moveTo(378, 540); g.lineTo(388, 492); g.lineTo(494, 492); g.lineTo(504, 540); g.stroke();
+  for (const x of [78, 802]) {                             // bins with black bags
+    g.fillStyle = '#111115'; g.beginPath(); g.moveTo(x - 44, 492); g.lineTo(x + 44, 492); g.lineTo(x + 36, 588); g.lineTo(x - 36, 588); g.fill();
+    g.fillStyle = '#26272d'; g.beginPath(); g.ellipse(x, 492, 47, 13, 0, 0, TAU); g.fill(); g.fillStyle = '#050506'; g.beginPath(); g.ellipse(x, 492, 37, 8, 0, 0, TAU); g.fill();
+    g.strokeStyle = 'rgba(200,210,230,.25)'; g.lineWidth = 2; for (const a of [-28, -9, 12, 30]) { g.beginPath(); g.moveTo(x + a, 500); g.lineTo(x + a * 0.85 + 4, 534); g.stroke(); }
+  }
+}
+function cache(paint) {
+  const c = document.createElement('canvas'); c.width = cv.width; c.height = cv.height;
+  const keep = g; g = c.getContext('2d'); g.scale(S, S); paint(); g = keep; return c;
+}
+function resize() {
+  const f = Math.min(innerWidth / W, innerHeight / H) || 1, d = Math.min(window.devicePixelRatio || 1, 2);
+  cv.style.width = W * f + 'px'; cv.style.height = H * f + 'px';
+  S = f * d; cv.width = Math.max(1, Math.round(W * S)); cv.height = Math.max(1, Math.round(H * S));
+  layBack = cache(paintBack); layFront = cache(paintFront);
+}
+addEventListener('resize', resize);
+
+/* ---------- Characters (cartoons) ---------- */
+function drawVendor(t) {
+  const hot = hell > 0, bob = Math.sin(t * (hot ? 14 : 3)) * (hot ? 5 : 2), x = 440 + (hot ? Math.sin(t * 9) * 8 : 0), y = 150 + bob;
+  g.save(); g.lineCap = 'round';
+  const reach = vendorAct > 0 ? Math.sin(vendorAct / 0.18 * Math.PI) : 0;
+  for (const d of [-1, 1]) {
+    const hx = x + d * (92 + (d === vendorSide ? reach * 42 : 0)), hy = 252 - (d === vendorSide ? reach * 26 : 0) - (hot ? 60 + Math.sin(t * 14 + d) * 14 : 0);
+    g.strokeStyle = '#e3a988'; g.lineWidth = 21; g.beginPath(); g.moveTo(x + d * 62, y + 62); g.quadraticCurveTo(x + d * 96, y + 72, hx, hy); g.stroke();
+    g.strokeStyle = '#1f2742'; g.lineWidth = 32; g.beginPath(); g.moveTo(x + d * 46, y + 50); g.lineTo(x + d * 70, y + 66); g.stroke();
+    g.fillStyle = '#e3a988'; g.beginPath(); g.arc(hx, hy, 13, 0, TAU); g.fill();
+    if (d > 0) { g.fillStyle = '#15151a'; g.beginPath(); g.arc(hx - 5, hy - 13, 7, 0, TAU); g.fill(); }
+  }
+  g.fillStyle = '#1f2742'; rr(x - 62, y + 36, 124, 120, [28, 28, 4, 4]); g.fill();
+  g.fillStyle = '#e3a988'; rr(x - 17, y + 18, 34, 28, 10); g.fill();
+  logo(x, y + 62, 0.25);
+  ["I'VE EATEN", "THE WORLD'S", 'HOTTEST', 'HOT DOG IN'].forEach((s, i) => txt(s, x, y + 80 + i * 10, 10, i % 2 ? '#ffd23e' : '#ef4a2a'));
+  // head
+  g.fillStyle = '#eab595'; g.beginPath(); g.ellipse(x, y, 31, 37, 0, 0, TAU); g.fill();
+  for (const d of [-1, 1]) { g.beginPath(); g.ellipse(x + d * 31, y + 1, 5, 9, 0, 0, TAU); g.fill(); }
+  if (hot) maskIcon(x, y + 4, 1.02);
+  else {
+    g.fillStyle = 'rgba(255,255,255,.55)'; g.beginPath(); g.ellipse(x - 8, y - 25, 13, 6, -0.3, 0, TAU); g.fill();
+    g.fillStyle = '#cbc3ba'; g.beginPath(); g.moveTo(x - 17, y + 12); g.quadraticCurveTo(x, y + 4, x + 17, y + 12); g.lineTo(x + 14, y + 32); g.quadraticCurveTo(x, y + 45, x - 14, y + 32); g.fill();
+    g.fillStyle = '#742d25'; g.beginPath(); const m = combo > 4 || vendorAct > 0 ? 7 : 2.5; g.ellipse(x, y + 19, 9, m, 0, 0, TAU); g.fill();
+    if (m > 5) { g.fillStyle = '#fff'; g.fillRect(x - 6, y + 13, 12, 3.5); }
+    g.strokeStyle = '#8a7464'; g.lineWidth = 3.5; for (const d of [-1, 1]) { g.beginPath(); g.moveTo(x + d * 6, y - 11); g.lineTo(x + d * 18, y - 14); g.stroke(); }
+    g.fillStyle = '#27343f'; for (const d of [-1, 1]) { g.beginPath(); g.arc(x + d * 12, y - 4, 3.2, 0, TAU); g.fill(); }
+    g.fillStyle = '#d9997a'; g.beginPath(); g.ellipse(x, y + 4, 6, 5, 0, 0, TAU); g.fill();
+  }
+  g.restore();
+}
+const SKIN = ['#f3c7a5', '#e6b089', '#c98a5e', '#8d5a3a', '#5f3b27', '#f7d5ba'];
+const HAIR = ['#2a1a12', '#e0b34c', '#7a3f1d', '#111', '#b9b4ad', '#d9552a'];
+const SHIRT = ['#2f6fd0', '#d64545', '#2c9c6a', '#e6e6ea', '#8a4fc4', '#e08a2c', '#33363f', '#1f9fb0'];
+function newLook() {
+  return {skin:pick(SKIN), hair:pick(HAIR), shirt:pick(SHIRT), style:Math.floor(rnd(0, 6)), h:rnd(0.92, 1.08), w:rnd(0.9, 1.15), ph:rnd(0, 9), beard:Math.random() < 0.25, glasses:Math.random() < 0.2, stripe:Math.random() < 0.3};
+}
+function drawCustomer(c, t) {
+  const L = c.look, mood = c.mood || 0; // -1 angry … 1 happy
+  g.save(); g.translate(c.x, 582 + (c.y || 0)); g.globalAlpha *= c.a === undefined ? 1 : c.a;
+  g.fillStyle = 'rgba(0,0,0,.4)'; g.beginPath(); g.ellipse(0, 0, 40, 8, 0, 0, TAU); g.fill();
+  const run = c.leaving ? Math.sin(t * 24) * 16 : 0;
+  g.scale(L.w, L.h * (1 + Math.sin(t * 4 + L.ph) * 0.012)); if (c.squash) g.scale(1 + c.squash * 0.2, 1 - c.squash * 0.16);
+  if (mood < -0.3 && !c.leaving) g.translate(Math.sin(t * 38) * 1.8, 0);
+  g.lineCap = 'round'; g.strokeStyle = '#23283a'; g.lineWidth = 21;
+  g.beginPath(); g.moveTo(-12, -82); g.lineTo(-13 + run, -8); g.moveTo(12, -82); g.lineTo(13 - run, -8); g.stroke();
+  g.fillStyle = '#eee'; rr(-29 + run, -11, 28, 12, 5); g.fill(); rr(0 - run, -11, 28, 12, 5); g.fill();
+  g.fillStyle = L.shirt; rr(-34, -168, 68, 96, [22, 22, 8, 8]); g.fill();
+  if (L.stripe) { g.fillStyle = 'rgba(255,255,255,.35)'; for (const y of [-140, -118, -96]) g.fillRect(-34, y, 68, 8); }
+  if (c.vip) txt('HARAKIRI', 0, -122, 16, '#ffd23e', 'center', {stroke:'#000', lw:3});
+  g.strokeStyle = L.shirt; g.lineWidth = 17; const up = c.leaving && !c.angry ? -62 : 0;
+  g.beginPath(); g.moveTo(-28, -152); g.lineTo(-50, -118 + up); g.moveTo(28, -152); g.lineTo(44, -112 + up); g.stroke();
+  g.fillStyle = L.skin; g.beginPath(); g.arc(-52, -112 + up, 9, 0, TAU); g.arc(45, -105 + up, 9, 0, TAU); g.fill();
+  g.fillRect(-9, -178, 18, 16); g.beginPath(); g.ellipse(0, -203, 29, 33, 0, 0, TAU); g.fill();
+  if (mood < 0) { g.globalAlpha *= 1; g.fillStyle = `rgba(230,30,10,${-mood * 0.45})`; g.beginPath(); g.ellipse(0, -203, 29, 33, 0, 0, TAU); g.fill(); }
+  g.fillStyle = L.hair;
+  if (L.style === 0) { g.beginPath(); g.ellipse(0, -218, 31, 21, 0, Math.PI, TAU); g.fill(); }
+  else if (L.style === 1) { g.beginPath(); g.ellipse(0, -214, 33, 27, 0, Math.PI, TAU); g.fill(); rr(-34, -217, 12, 54, 6); g.fill(); rr(22, -217, 12, 54, 6); g.fill(); }
+  else if (L.style === 2) { rr(-31, -236, 62, 24, [18, 18, 4, 4]); g.fill(); g.fillStyle = '#fff'; g.fillRect(-32, -217, 64, 6); }
+  else if (L.style === 3) { for (let i = -2; i < 3; i++) { g.beginPath(); g.moveTo(i * 11 - 8, -220); g.lineTo(i * 13, -255 + Math.abs(i) * 6); g.lineTo(i * 11 + 8, -220); g.fill(); } }
+  else if (L.style === 4) { g.fillStyle = '#e8e8ec'; g.beginPath(); g.ellipse(0, -224, 30, 18, 0, Math.PI, TAU); g.fill(); rr(-46, -227, 40, 7, 3); g.fill(); }
+  const ey = -206, blink = Math.sin(t * 0.9 + L.ph * 7) > 0.985;
+  g.fillStyle = '#fff'; for (const x of [-15, 7]) { g.beginPath(); g.ellipse(x, ey, 7, blink ? 1 : 8, 0, 0, TAU); g.fill(); }
+  if (!blink) { g.fillStyle = '#111'; for (const x of [-17, 5]) { g.beginPath(); g.arc(x, ey + 1, 3.6, 0, TAU); g.fill(); } }
+  g.strokeStyle = L.style === 4 ? '#444' : L.hair; g.lineWidth = 4; const b = mood < 0 ? -mood * 5 : 0;
+  g.beginPath(); g.moveTo(-24, ey - 13 - b * 0.4); g.lineTo(-10, ey - 13 + b); g.moveTo(2, ey - 13 + b); g.lineTo(16, ey - 13 - b * 0.4); g.stroke();
+  if (L.beard) { g.fillStyle = L.hair; g.beginPath(); g.ellipse(-3, -183, 21, 14, 0, 0, Math.PI); g.fill(); }
+  g.strokeStyle = g.fillStyle = '#5b1512'; g.lineWidth = 4;
+  if (mood > 0.4) { g.beginPath(); g.arc(-4, -191, 11, 0, Math.PI); g.fill(); g.fillStyle = '#fff'; g.fillRect(-12, -191, 16, 4); }
+  else { g.beginPath(); g.moveTo(-13, -185); g.quadraticCurveTo(-4, -185 + mood * 11, 5, -185); g.stroke(); }
+  if (L.glasses) { g.strokeStyle = '#111'; g.lineWidth = 3; g.beginPath(); g.arc(-15, ey, 10, 0, TAU); g.moveTo(17, ey); g.arc(7, ey, 10, 0, TAU); g.stroke(); }
+  if (c.leaving && c.food) drawFood(c.food, -54, -186, 0.8, c.sauces);
+  g.restore();
+}
+
+/* ---------- Game state ---------- */
+let state = 'title', paused = false, T = 0;
+let time = 0, cash = 0, combo = 0, topCombo = 0, served = 0, missed = 0, heat = 0, hell = 0, viewers = 0, shake = 0, flash = 0, flashCol = '#fff';
+let queue = [], leavers = [], parts = [], floats = [], likes = [], vendorAct = 0, vendorSide = 1, cashShow = 0, cashPop = 0, comboPop = 0, lastTick = 0, vipAt = 8, idle = 0, btnPop = {}, btnBad = {};
+let ch = null, banner = null, result = null;
+const nightLen = () => 60 + save.up.hours * 5;
+const patience = () => Math.max(3.6, 8.5 - save.night * 0.3) * (1 + save.up.calm * 0.15);
+const mult = () => Math.min(5, 1 + Math.floor(combo / 5) * 0.5) * (hell > 0 ? 3 : 1);
+const unlocked = id => ALL[id].night <= save.night;
+
+function newCustomer(vip) {
+  const food = pick(Object.keys(FOOD).filter(unlocked)), sc = Object.keys(SAUCE).filter(unlocked).sort(() => Math.random() - 0.5);
+  const n = Math.random() < 0.3 ? 0 : Math.random() < (save.night > 2 ? 0.55 : 0.8) ? 1 : 2;
+  const max = patience();
+  return {look:newLook(), x:1420, food, sauces:sc.slice(0, n), done:[], wait:max, max, vip};
+}
+function startNight() {
+  audioInit(); state = 'play'; paused = false; time = nightLen(); cash = cashShow = combo = topCombo = served = missed = heat = hell = 0; viewers = 240;
+  leavers = []; parts = []; floats = []; likes = []; vipAt = 7; idle = 0; lastTick = 0; ch = null;
+  queue = []; for (let i = 0; i < 5; i++) { const c = newCustomer(); c.x = 900 + i * 105 + 300; queue.push(c); }
+  const nu = IDS.filter(i => ALL[i].night === save.night);
+  say('NIGHT ' + save.night, save.night > 1 && nu.length ? 'NEW: ' + nu.map(i => ALL[i].name).join(' + ') : 'KORNHAMNSTORG, GAMLA STAN', 1.8);
+}
+function say(a, b, len = 1.4, col = '#ffc62e') { banner = {a, b, t:0, len, col}; }
+function float(s, x, y, size, col) { floats.push({s, x, y, size, col, t:0}); if (floats.length > 30) floats.shift(); }
+function burst(x, y, n, cols, sp = 420) { for (let i = 0; i < n && parts.length < 420; i++) { const a = rnd(0, TAU), v = rnd(0.2, 1) * sp; parts.push({x, y, vx:Math.cos(a) * v, vy:Math.sin(a) * v - 180, t:0, l:rnd(0.4, 1), s:rnd(3, 8), c:pick(cols), r:rnd(0, 6)}); } }
+const FIRE = ['#ffe45c', '#ff8a00', '#ff3b0a'], GOLD = ['#ffe45c', '#ffc62e', '#fff6c8'];
+
+function tapItem(id) {
+  if (paused || state !== 'play' || !unlocked(id)) return;
+  const c = queue[0]; if (!c || c.vip || c.x > 1010) return;
+  const need = [c.food, ...c.sauces].filter(i => !c.done.includes(i));
+  let use = id;
+  if (hell > 0) use = need[0];                              // HELL MODE: every button is right
+  else if (!need.includes(id)) {
+    btnBad[id] = 0.35; combo = 0; c.wait -= 0.7; heat = Math.max(0, heat - 8); shake = Math.max(shake, 6); sfx.bad(); float('NEJ!', c.x, 330, 40, '#ff4a3a'); return;
+  }
+  c.done.push(use); idle = 0; btnPop[id] = 0.2; vendorAct = 0.18; vendorSide = FOOD[use] ? 1 : -1; c.squash = 0.6;
+  burst(c.x, 195, 7, [ALL[use].col, '#fff'], 220);
+  if (need.length === 1) serve(c); else sfx.tap(combo % 12);
+}
+function serve(c) {
+  combo++; served++; topCombo = Math.max(topCombo, combo); comboPop = 1;
+  const m = mult(), base = (FOOD[c.food].price + c.sauces.reduce((a, s) => a + SAUCE[s].price, 0)) * (1 + save.up.meat * 0.15);
+  let gain = base * m + 20 * clamp(c.wait / c.max, 0, 1);
+  const jack = Math.random() < 0.05 + save.up.live * 0.03;
+  if (jack) { gain *= 5; sfx.jackpot(); burst(c.x, 300, 70, GOLD, 760); say('KUNGADRICKS!', 'JACKPOT TIP x5', 1); shake = 14; flash = 0.35; flashCol = '#ffd84a'; }
+  else sfx.serve((combo - 1) % 12);
+  gain = Math.round(gain); cash += gain; cashPop = 1; float('+' + gain + ' kr', 770 + rnd(-15, 15), 300, jack ? 62 : 34 + Math.min(18, combo), jack ? '#fff27a' : '#ffd23e');
+  burst(c.x, 330, 14 + Math.min(20, combo), hell > 0 ? FIRE : GOLD); shake = Math.max(shake, 3 + Math.min(5, combo * 0.15));
+  if (combo % 10 === 0) say(combo + ' COMBO!', pick(['STARKT!', 'JÄVLAR!', 'HELT SJUKT!', 'HET SOM HELVETET!']), 0.9, '#ff7a1a');
+  c.leaving = true; c.mood = 1; c.vy = -330; c.y = 0; leavers.push(c); queue.shift(); queue.push(newCustomer());
+  if (hell <= 0) { heat = Math.min(100, heat + 6 + Math.min(5, combo * 0.35)); if (heat >= 100) startHell(); }
+  for (let i = 0; i < 3; i++) like();
+  if (served >= vipAt) { vipAt += 22; const v = newCustomer(true); v.x = queue[1].x + 60; queue.splice(1, 0, v); }
+}
+function startHell() { hell = 8 + save.up.mask * 1.5; say('HELL MODE', 'MASH ANYTHING!  x3 CASH', 1.3, '#ff4a1a'); sfx.hell(); shake = 20; flash = 0.5; flashCol = '#ff5a00'; burst(440, 280, 90, FIRE, 900); }
+function like() { if (likes.length < 40) likes.push({x:rnd(815, 860), y:470, t:0, h:Math.random() < 0.6, p:rnd(0, 6)}); }
+function endNight() {
+  const goals = [2500, 8000, 18000].map(v => Math.round(v * (1 + (save.night - 1) * 0.2) / 50) * 50), stars = goals.filter(v => cash >= v).length;
+  result = {cash, served, missed, topCombo, stars, goals, night:save.night, record:cash > save.best, t:0, shown:0};
+  save.cash += cash; save.best = Math.max(save.best, cash); save.bestCombo = Math.max(save.bestCombo, topCombo); save.night++; store();
+  state = 'result'; hell = 0; sfx.jackpot(); burst(640, 200, 90, GOLD, 800);
+}
+
+/* ---------- The Harakiri Challenge ---------- */
+function startChallenge() { floats = []; banner = null; state = 'challenge'; ch = {phase:'sign', t:0, eat:0, burn:0, left:12, look:queue[0].look}; tone(110, 0.8, 'sawtooth', 0.3, 60); }
+function chTap() {
+  if (paused || !ch) return;
+  if (ch.phase === 'sign') { if (ch.t > 0.8) { ch.phase = 'eat'; ch.t = 0; sfx.whistle(); } }
+  else if (ch.phase === 'eat') {
+    ch.eat += 3; ch.burn += Math.min(9.2, 7.5 + save.night * 0.2); ch.pop = 1; sfx.bite(); shake = Math.max(shake, 4);
+    burst(640, 330, 6, ['#ff4a0a', '#d3181f', '#ffb000'], 330);
+    if (ch.eat >= 100) chEnd(true); else if (ch.burn >= 100) chEnd(false);
+  } else if (ch.t > 0.9) {
+    const c = queue.shift(); c.leaving = true; c.angry = !ch.win; c.mood = ch.win ? 1 : -1; c.y = 0; c.vy = -330; c.food = null; leavers.push(c); queue.push(newCustomer());
+    ch = null; state = 'play';
+  }
+}
+function chEnd(win) {
+  ch.phase = 'end'; ch.t = 0; ch.win = win;
+  if (win) { ch.prize = 500 + save.night * 100; cash += ch.prize; cashPop = 1; save.shirts++; store(); sfx.jackpot(); burst(640, 300, 150, [...GOLD, ...FIRE], 950); shake = 20; flash = 0.5; flashCol = '#ffd84a'; heat = Math.min(99, heat + 35); }
+  else { sfx.whistle(); shake = 16; flash = 0.4; flashCol = '#ff1a0a'; }
+}
+
+/* ---------- Update ---------- */
+function update(dt) {
+  T += dt; music();
+  for (const o of [btnPop, btnBad]) for (const k in o) o[k] = Math.max(0, o[k] - dt);
+  shake = Math.max(0, shake - dt * 42); flash = Math.max(0, flash - dt * 1.4); vendorAct = Math.max(0, vendorAct - dt);
+  cashPop = Math.max(0, cashPop - dt * 5); comboPop = Math.max(0, comboPop - dt * 5); cashShow += (cash - cashShow) * Math.min(1, dt * 12);
+  if (banner && (banner.t += dt) > banner.len) banner = null;
+  for (const p of parts) { p.t += dt; p.vy += 900 * dt; p.x += p.vx * dt; p.y += p.vy * dt; } parts = parts.filter(p => p.t < p.l);
+  for (const f of floats) { f.t += dt; f.y -= 85 * dt; } floats = floats.filter(f => f.t < 1);
+  for (const l of likes) { l.t += dt; l.y -= 150 * dt; } likes = likes.filter(l => l.t < 1.8);
+  for (const c of leavers) { c.vy += 1300 * dt; c.y = Math.min(0, c.y + c.vy * dt); if (c.y === 0) c.vy = -190; c.x -= 760 * dt; if (c.angry) c.a = clamp((c.x + 60) / 500, 0, 1); } leavers = leavers.filter(c => c.x > -90);
+  if (state === 'result') { result.t += dt; result.shown += (result.cash - result.shown) * Math.min(1, dt * 5); }
+  if (state === 'challenge') {
+    ch.t += dt; ch.pop = Math.max(0, (ch.pop || 0) - dt * 7);
+    if (ch.phase === 'eat') { ch.burn = Math.max(0, ch.burn - 22 * dt); ch.left -= dt; if (ch.left <= 0) chEnd(false); }
+    return;
+  }
+  if (state !== 'play') return;
+  time -= dt; idle += dt;
+  if (time <= 10 && Math.ceil(time) !== lastTick) { lastTick = Math.ceil(time); if (time > 0) sfx.tick(); }
+  viewers += ((240 + combo * combo * 28 + combo * 160 + (hell > 0 ? 18000 : 0)) - viewers) * Math.min(1, dt * 1.5);
+  if (Math.random() < dt * (1 + combo * 0.25)) like();
+  if (hell > 0) { hell -= dt; heat = clamp(hell / (8 + save.up.mask * 1.5) * 100, 0, 100); if (hell <= 0) { hell = 0; heat = 0; } if (Math.random() < 0.5) burst(rnd(100, 780), 560, 1, FIRE, 300); }
+  queue.forEach((c, i) => { const tx = 905 + i * 104; c.x += (tx - c.x) * Math.min(1, dt * 15); c.squash = Math.max(0, (c.squash || 0) - dt * 5); });
+  const c = queue[0];
+  if (c.x < 960) {
+    if (c.vip) { startChallenge(); return; }
+    if (hell <= 0) c.wait -= dt;
+    c.mood = clamp(c.wait / c.max * 2 - 1, -1, 0.3);
+    if (c.wait <= 0) { missed++; combo = 0; c.leaving = true; c.angry = true; c.mood = -1; c.y = 0; c.vy = -100; c.food = null; leavers.push(c); queue.shift(); queue.push(newCustomer()); sfx.bad(); float('FÖR LÅNGSAMT!', 900, 330, 36, '#ff4a3a'); }
+  }
+  if (time <= 0) endNight();
+}
+
+/* ---------- UI ---------- */
+let hits = [];
+function button(x, y, w, h, label, fn, o = {}) {
+  hits.push({x, y, w, h, fn});
+  const p = o.pulse ? 1 + Math.sin(T * 6) * 0.025 : 1;
+  g.save(); g.translate(x + w / 2, y + h / 2); g.scale(p, p);
+  g.fillStyle = o.off ? '#3a3636' : '#5e0b04'; rr(-w / 2, -h / 2 + 5, w, h, 12); g.fill();
+  g.fillStyle = o.off ? '#565050' : lg(0, -h / 2, 0, h / 2, '#ffb52e', '#f04a12'); rr(-w / 2, -h / 2, w, h, 12); g.fill();
+  txt(label, 0, 1, o.size || h * 0.5, o.off ? '#a39c9c' : '#fff', 'center', {stroke:o.off ? null : '#4a0a02', lw:5, max:w - 16}); g.restore();
+}
+function itemBar() {
+  g.fillStyle = lg(0, 596, 0, 720, '#26272d', '#0d0d10'); g.fillRect(0, 596, W, 124); g.fillStyle = '#c3c7cc'; g.fillRect(0, 594, W, 4);
+  const c = queue[0], need = c && !c.vip ? [c.food, ...c.sauces].filter(i => !c.done.includes(i)) : [];
+  const n = IDS.length, gap = 8, w = (W - 24 - gap * (n - 1) - 14) / n;
+  IDS.forEach((id, i) => {
+    const d = ALL[id], x = 12 + i * (w + gap) + (SAUCE[id] ? 14 : 0), y = 606, h = 104, ok = unlocked(id), pop = (btnPop[id] || 0) / 0.2, bad = btnBad[id] || 0;
+    hits.push({x, y, w, h, fn:() => tapItem(id)});
+    const hint = state === 'play' && ok && (hell > 0 || (need[0] === id && (idle > 1.4 || (save.night === 1 && served < 4))));
+    g.save(); g.translate(x + w / 2 + (bad ? Math.sin(bad * 70) * 6 : 0), y + h / 2); g.scale(1 - pop * 0.08, 1 - pop * 0.08); g.globalAlpha = ok ? 1 : 0.35;
+    g.fillStyle = bad ? '#8a1610' : hell > 0 ? lg(0, -52, 0, 52, '#8a2204', '#e0520a') : lg(0, -52, 0, 52, '#1b1516', '#3b1a12'); rr(-w / 2, -h / 2, w, h, 12); g.fill();
+    g.lineWidth = hint ? 5 : 2.5; g.strokeStyle = hint ? (Math.sin(T * 12) > 0 ? '#fff6b0' : '#ffb000') : SAUCE[id] ? d.col : '#8c4a1e'; g.stroke();
+    drawItem(id, 0, SAUCE[id] ? -10 : -12, (SAUCE[id] ? 0.95 : 1.05) * (hint ? 1.08 : 1) + pop * 0.25);
+    txt(d.name, 0, 38, 18, '#ffc62e', 'center', {stroke:'#000', lw:4, max:w - 10});
+    if (ok) txt(d.key, -w / 2 + 14, -h / 2 + 15, 15, '#b9a79b', 'center', {f:SANS, w:'bold'});
+    g.globalAlpha = 1; if (!ok) txt('NIGHT ' + d.night, 0, -10, 24, '#fff', 'center', {stroke:'#000'});
+    g.restore();
+  });
+}
+function hud() {
+  g.fillStyle = 'rgba(5,4,8,.82)'; g.fillRect(0, 0, W, 44);
+  g.save(); g.translate(18, 23); g.scale(1 + cashPop * 0.16, 1 + cashPop * 0.16); txt(kr(cashShow), 0, 0, 31, '#ffd23e', 'left', {stroke:'#000'}); g.restore();
+  const low = time <= 10; txt(Math.max(0, Math.ceil(time)) + 's', 440, 23, low ? 34 + Math.sin(T * 12) * 4 : 30, low ? '#ff5038' : '#fff', 'center', {stroke:'#000'});
+  g.fillStyle = 'rgba(255,255,255,.14)'; g.fillRect(500, 18, 200, 10); g.fillStyle = low ? '#ff5038' : '#ffc62e'; g.fillRect(500, 18, 200 * clamp(time / nightLen(), 0, 1), 10);
+  g.fillStyle = '#e01b24'; rr(840, 9, 62, 26, 5); g.fill(); txt('● LIVE', 871, 23, 15, '#fff', 'center', {f:SANS, w:'bold'});
+  txt(Math.round(viewers).toLocaleString('sv-SE') + ' watching', 912, 23, 17, '#fff', 'left', {f:SANS, w:'bold'});
+  txt('NIGHT ' + save.night, 1140, 23, 22, '#cfc6bd');
+  smallIcons();
+  // heat thermometer
+  const x = 30, y0 = 86, y1 = 420, f = heat / 100;
+  g.fillStyle = '#e8e4dd'; rr(x - 13, y0 - 12, 26, y1 - y0 + 20, 13); g.fill(); g.beginPath(); g.arc(x, y1 + 14, 24, 0, TAU); g.fill();
+  g.fillStyle = '#231110'; rr(x - 8, y0 - 6, 16, y1 - y0 + 12, 8); g.fill();
+  g.fillStyle = lg(0, y1, 0, y0, '#ffc62e', '#ff6a00', '#ff1a00'); rr(x - 8, y1 - (y1 - y0) * f, 16, (y1 - y0) * f + 8, 8); g.fill(); g.fillStyle = '#ff5a00'; g.beginPath(); g.arc(x, y1 + 14, 17, 0, TAU); g.fill();
+  if (heat > 60) flame(x, y0 - 6, 34, 20 + heat * 0.2, T); txt('HELL', x, y1 + 15, 14, '#fff', 'center', {stroke:'#5a0a00', lw:3});
+  if (combo > 1) {
+    g.save(); g.translate(1190, 100); g.rotate(-0.07); g.scale(1 + comboPop * 0.35, 1 + comboPop * 0.35);
+    if (combo >= 10) flame(0, 34, 120, 90 + Math.min(40, combo), T, 0.75);
+    txt(combo, 0, 0, 62, '#fff', 'center', {stroke:'#b32206', lw:11}); txt('COMBO  x' + mult(), 0, 42, 24, '#ffd23e', 'center', {stroke:'#000'}); g.restore();
+  }
+}
+function smallIcons() {
+  hits.push({x:1192, y:0, w:42, h:44, fn:togglePause}, {x:1236, y:0, w:44, h:44, fn:toggleMute});
+  g.fillStyle = '#fff'; if (paused) { g.beginPath(); g.moveTo(1206, 13); g.lineTo(1224, 22); g.lineTo(1206, 32); g.fill(); } else { g.fillRect(1206, 13, 6, 18); g.fillRect(1217, 13, 6, 18); }
+  muteIcon();
+}
+function muteIcon() {
+  g.fillStyle = g.strokeStyle = '#fff'; g.beginPath(); g.moveTo(1246, 18); g.lineTo(1251, 18); g.lineTo(1259, 11); g.lineTo(1259, 33); g.lineTo(1251, 26); g.lineTo(1246, 26); g.fill();
+  g.lineWidth = 2.5; g.beginPath(); if (save.mute) { g.moveTo(1263, 17); g.lineTo(1273, 27); g.moveTo(1273, 17); g.lineTo(1263, 27); } else g.arc(1260, 22, 9, -0.9, 0.9); g.stroke();
+}
+const togglePause = () => { if (state === 'play' || state === 'challenge') paused = !paused; };
+const toggleMute = () => { save.mute = !save.mute; if (master) master.gain.value = save.mute ? 0 : 0.5; store(); };
+
+function orderBubble(c) {
+  const items = [c.food, ...c.sauces], w = 116 + c.sauces.length * 66, cx = Math.min(c.x + 40, 1090), x = cx - w / 2, y = 150, h = 128, f = clamp(c.wait / c.max, 0, 1);
+  g.fillStyle = 'rgba(0,0,0,.35)'; rr(x + 5, y + 7, w, h, 18); g.fill();
+  g.fillStyle = '#fffaf0'; rr(x, y, w, h, 18); g.fill(); g.beginPath(); g.moveTo(c.x - 4, y + h - 2); g.lineTo(c.x + 28, y + h - 2); g.lineTo(c.x + 2, y + h + 26); g.fill();
+  items.forEach((id, i) => {
+    const ix = i ? x + 116 + (i - 1) * 66 + 26 : x + 60, done = c.done.includes(id), p = done ? 1 : 1 + Math.sin(T * 7 + i) * 0.04;
+    g.globalAlpha = done ? 0.3 : 1; drawItem(id, ix, y + (i ? 50 : 44), (i ? 0.95 : 1.12) * p); g.globalAlpha = 1;
+    if (done) { g.strokeStyle = '#1fa64a'; g.lineWidth = 9; g.lineCap = 'round'; g.lineJoin = 'round'; g.beginPath(); g.moveTo(ix - 17, y + 46); g.lineTo(ix - 4, y + 60); g.lineTo(ix + 20, y + 28); g.stroke(); }
+  });
+  txt(FOOD[c.food].name, x + 60, y + 88, 17, '#2a0f08', 'center', {max:104});
+  g.fillStyle = '#e2d8c8'; rr(x + 14, y + h - 22, w - 28, 11, 6); g.fill(); g.fillStyle = hell > 0 ? '#ff7a00' : f > 0.5 ? '#2bb04f' : f > 0.25 ? '#f0a81c' : '#e2311f'; rr(x + 14, y + h - 22, Math.max(0.1, (w - 28) * f), 11, 6); g.fill();
+}
+function drawShirt(x, y, s) {
+  g.save(); g.translate(x, y); g.scale(s, s); g.fillStyle = '#1f2742'; g.strokeStyle = '#ffc62e'; g.lineWidth = 2; g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(-26, -52); g.quadraticCurveTo(0, -36, 26, -52); g.lineTo(70, -28); g.lineTo(56, 4); g.lineTo(42, -4); g.lineTo(42, 62); g.lineTo(-42, 62); g.lineTo(-42, -4); g.lineTo(-56, 4); g.lineTo(-70, -28); g.closePath(); g.fill(); g.stroke();
+  logo(0, -16, 0.24); ["I'VE EATEN", "THE WORLD'S", 'HOTTEST', 'HOT DOG IN', 'STOCKHOLM'].forEach((q, i) => txt(q, 0, 4 + i * 11, 11, i % 2 ? '#ffd23e' : '#ef4a2a')); g.restore();
+}
+function drawChallenge() {
+  g.fillStyle = 'rgba(8,2,2,.86)'; g.fillRect(0, 0, W, H);
+  for (let i = 0; i < 17; i++) flame(i * 80, 735, 110, 90 + (i * 53) % 70 + ch.burn, T + i, 0.55);
+  hits.push({x:0, y:44, w:W, h:H - 44, fn:chTap}); smallIcons();
+  txt('HARAKIRI CHALLENGE', 640, 82, 68, lg(0, 50, 0, 112, '#ffe35a', '#ff4a0a'), 'center', {stroke:'#2a0300', lw:12});
+  if (ch.phase === 'sign') {
+    g.save(); g.translate(640, 350); g.rotate(-0.025); g.fillStyle = '#f7f5ef'; g.fillRect(-270, -200, 540, 390);
+    txt('DISCLAIMER', 0, -162, 32, '#1a1a1a', 'center', {f:'Georgia,serif', w:'bold'});
+    ['Eat the whole Harakiri. All of it.', 'No drinking. No putting it down.', 'Gloves on at all times.', 'Too much heat = RED CARD.', 'Finish it and you win the T-SHIRT.'].forEach((s, i) => txt('§' + (i + 1) + '  ' + s, -225, -108 + i * 42, 22, '#26221f', 'left', {f:'Georgia,serif'}));
+    txt('Sign: ______________________', -225, 128, 20, '#26221f', 'left', {f:'Georgia,serif'}); g.restore();
+    txt('TAP FAST TO EAT.  EASE OFF WHEN THE HEAT CLIMBS.', 640, 592, 27, '#fff', 'center', {stroke:'#000'}); txt('TAP or SPACE to sign', 640, 645, 34 + Math.sin(T * 6) * 2, '#ffd23e', 'center', {stroke:'#000'}); return;
+  }
+  const sx = ch.burn > 65 ? rnd(-4, 4) : 0;
+  g.save(); g.translate(640 + sx, 345); g.scale(1 + ch.pop * 0.07, 1 - ch.pop * 0.05);
+  const rest = clamp(1 - ch.eat / 100, 0, 1), L = 560;
+  if (rest > 0) {
+    g.save(); g.beginPath(); g.rect(-L / 2 - 40, -120, (L + 80) * rest, 240); g.clip();
+    g.fillStyle = '#a9672a'; rr(-L / 2, -48, L, 100, 50); g.fill(); sausage(0, -14, L - 20, 64, '#7a120c');
+    g.strokeStyle = '#ff4a0a'; g.lineWidth = 17; g.lineCap = 'round'; g.beginPath(); for (let a = -L / 2 + 40; a < L / 2 - 30; a += 8) { const y = -26 + Math.sin(a * 0.07) * 14; a < -L / 2 + 41 ? g.moveTo(a, y) : g.lineTo(a, y); } g.stroke();
+    g.fillStyle = lg(0, 0, 0, 58, '#eeb866', '#b8742e'); rr(-L / 2 - 6, 8, L + 12, 52, 26); g.fill();
+    g.fillStyle = '#e8330a'; for (let i = 0; i < 8; i++) { rr(-240 + i * 64, 4, 14, 22 + (i * 17) % 24, 7); g.fill(); } g.restore();
+    for (let i = 0; i < 6; i++) { const fx = -230 + i * 92; if (fx < -L / 2 + L * rest) flame(fx, -40, 42, 50 + ch.burn * 0.5, T + i, 0.85); }
+  }
+  g.restore();
+  // the "5 minute" clock, played at speed
+  const sec = Math.max(0, Math.ceil(ch.left / 12 * 300)); txt(Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'), 640, 152, 46, ch.left < 4 ? '#ff5038' : '#fff', 'center', {stroke:'#000'});
+  g.fillStyle = '#241a18'; rr(340, 470, 600, 32, 16); g.fill(); g.fillStyle = lg(340, 0, 940, 0, '#ffc62e', '#ff7a00', '#ff1200'); g.save(); rr(340, 470, 600, 32, 16); g.clip(); g.fillRect(340, 470, 6 * clamp(ch.burn, 0, 100), 32); g.restore();
+  g.fillStyle = '#fff'; g.fillRect(848, 464, 4, 44); txt('HEAT', 325, 487, 26, '#ff8a3a', 'right', {stroke:'#000'}); txt('RED CARD', 955, 487, 22, '#ff5038', 'left', {stroke:'#000'});
+  txt('EATEN ' + Math.min(100, Math.round(ch.eat)) + '%', 640, 535, 30, '#fff', 'center', {stroke:'#000'});
+  if (ch.phase === 'eat') txt(ch.burn > 68 ? 'BREATHE...' : 'TAP! TAP! TAP!', 640, 610, 52 + Math.sin(T * 16) * 3, ch.burn > 68 ? '#ff5038' : '#ffd23e', 'center', {stroke:'#000'});
+  else if (ch.win) { drawShirt(640, 300, 2 * Math.min(1, ch.t * 4)); txt('T-SHIRT WON!  +' + kr(ch.prize), 640, 610, 48, '#ffd23e', 'center', {stroke:'#000'}); if (ch.t > 0.9) txt('tap to keep serving', 640, 665, 24, '#fff', 'center', {stroke:'#000'}); }
+  else { g.save(); g.translate(640, 305); g.rotate(-0.12); const s = Math.min(1, ch.t * 5); g.scale(s, s); g.fillStyle = '#e3121c'; rr(-85, -120, 170, 240, 16); g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 5; g.stroke(); txt('RED', 0, -22, 58); txt('CARD', 0, 38, 58); g.restore(); txt(ch.left <= 0 ? 'OUT OF TIME!' : 'TOO HOT TO HANDLE!', 640, 610, 48, '#ff5038', 'center', {stroke:'#000'}); if (ch.t > 0.9) txt('tap to keep serving', 640, 665, 24, '#fff', 'center', {stroke:'#000'}); }
+}
+function star(x, y, r, col) { g.fillStyle = col; g.beginPath(); for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, q = i % 2 ? r * 0.45 : r; g.lineTo(x + Math.cos(a) * q, y + Math.sin(a) * q); } g.closePath(); g.fill(); g.strokeStyle = '#000'; g.lineWidth = 4; g.stroke(); }
+function drawResult() {
+  const r = result; g.fillStyle = 'rgba(6,3,5,.86)'; g.fillRect(0, 0, W, H); logo(300, 90, 1.15);
+  txt('NIGHT ' + r.night + ' DONE', 300, 196, 44, '#fff', 'center', {stroke:'#000'});
+  for (let i = 0; i < 3; i++) { const on = i < r.stars && r.t > 0.4 + i * 0.35, p = on ? 1 + Math.max(0, 0.5 - (r.t - 0.4 - i * 0.35)) : 1; star(200 + i * 100, 275, 42 * p, on ? '#ffc62e' : '#3a3336'); }
+  txt('+' + kr(r.shown), 300, 372, 62, '#ffd23e', 'center', {stroke:'#000'}); if (r.record) txt('NEW RECORD!', 300, 424, 28 + Math.sin(T * 8) * 2, '#ff7a1a', 'center', {stroke:'#000'});
+  const next = r.goals[r.stars]; txt(next ? 'Next star at ' + kr(next) : 'All three stars!', 300, 462, 20, '#cfc6bd', 'center', {f:SANS, w:'bold'});
+  txt(`Served ${r.served}   ·   Missed ${r.missed}   ·   Best combo ${r.topCombo}   ·   T-shirts ${save.shirts}`, 300, 502, 18, '#fff', 'center', {f:SANS, w:'bold', max:540});
+  button(110, 570, 380, 84, 'NIGHT ' + save.night, startNight, {pulse:1, size:46});
+  txt('UPGRADES', 620, 62, 40, '#ffc62e', 'left', {stroke:'#000'}); txt('Cash: ' + kr(save.cash), 1230, 64, 30, '#ffd23e', 'right', {stroke:'#000'});
+  UPG.forEach((u, i) => {
+    const y = 104 + i * 114, lv = save.up[u.id], cost = Math.round(u.base * Math.pow(1.8, lv) / 10) * 10, max = lv >= 8, can = save.cash >= cost && !max;
+    g.fillStyle = '#1d1517'; rr(610, y, 630, 100, 14); g.fill(); g.strokeStyle = can ? '#ff8a1a' : '#4a3a3a'; g.lineWidth = 2.5; g.stroke();
+    txt(u.name, 632, y + 28, 25, '#fff', 'left'); txt(u.desc, 632, y + 57, 17, '#cfc0b6', 'left', {f:SANS});
+    for (let k = 0; k < 8; k++) { g.fillStyle = k < lv ? '#ff8a1a' : '#40343a'; rr(632 + k * 28, y + 76, 23, 9, 4); g.fill(); }
+    button(1040, y + 21, 180, 54, max ? 'MAX' : kr(cost), () => { if (can) { save.cash -= cost; save.up[u.id]++; store(); sfx.buy(); burst(1130, y + 48, 26, GOLD); } else sfx.bad(); }, {off:!can, size:26});
+  });
+}
+function drawTitle() {
+  g.fillStyle = 'rgba(4,2,6,.5)'; g.fillRect(0, 0, W, H); for (let i = 0; i < 17; i++) flame(i * 80, 735, 110, 110 + (i * 47) % 80, T + i, 0.85);
+  logo(640, 190, 2.35 + Math.sin(T * 2.5) * 0.04);
+  txt("HOME OF THE WORLD'S HOTTEST HOT DOG", 640, 372, 34, '#fff', 'center', {stroke:'#000'});
+  txt('Tap what the customer wants. Be quick. Build the combo. Unleash HELL MODE.', 640, 416, 21, '#ffe2b0', 'center', {f:SANS, w:'bold', stroke:'#000', lw:5});
+  button(470, 455, 340, 90, save.night > 1 ? 'NIGHT ' + save.night : 'OPEN THE CART', startNight, {pulse:1, size:44});
+  if (save.best) txt(`Best night ${kr(save.best)}   ·   Best combo ${save.bestCombo}   ·   T-shirts ${save.shirts}`, 640, 582, 20, '#fff', 'center', {f:SANS, w:'bold', stroke:'#000', lw:5});
+  hits.push({x:1236, y:0, w:44, h:44, fn:toggleMute}); muteIcon();
+}
+function render() {
+  hits = []; g.setTransform(S, 0, 0, S, 0, 0); g.globalAlpha = 1; g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+  g.save(); if (shake > 0 && !paused) g.translate(rnd(-shake, shake) * 0.6, rnd(-shake, shake) * 0.6);
+  g.drawImage(layBack, 0, 0, W, H); drawVendor(T); g.drawImage(layFront, 0, 0, W, H);
+  if (hell > 0) { g.fillStyle = 'rgba(255,50,0,.13)'; g.fillRect(0, 0, W, 596); for (let i = 0; i < 17; i++) flame(i * 80, 605, 95, 70 + (i * 41) % 60, T + i, 0.7); }
+  if (state !== 'title') {
+    for (let i = queue.length - 1; i >= 0; i--) if (queue[i].x < 1350) drawCustomer(queue[i], T);
+    leavers.forEach(c => drawCustomer(c, T));
+    if (state === 'play' && queue[0] && !queue[0].vip && queue[0].x < 1040) orderBubble(queue[0]);
+    for (const l of likes) { g.globalAlpha = clamp(1.8 - l.t, 0, 0.9); const x = l.x + Math.sin(l.t * 5 + l.p) * 12; if (l.h) { g.fillStyle = '#ff3355'; g.beginPath(); g.moveTo(x, l.y + 9); g.bezierCurveTo(x - 17, l.y - 4, x - 7, l.y - 15, x, l.y - 5); g.bezierCurveTo(x + 7, l.y - 15, x + 17, l.y - 4, x, l.y + 9); g.fill(); } else flame(x, l.y + 8, 17, 23, T + l.p); } g.globalAlpha = 1;
+    itemBar(); hud();
+  }
+  if (state === 'challenge') drawChallenge(); if (state === 'result') drawResult(); if (state === 'title') drawTitle();
+  for (const p of parts) { g.globalAlpha = clamp(1 - p.t / p.l, 0, 1); g.fillStyle = p.c; g.save(); g.translate(p.x, p.y); g.rotate(p.r + p.t * 8); g.fillRect(-p.s / 2, -p.s / 2, p.s, p.s); g.restore(); } g.globalAlpha = 1;
+  for (const f of floats) { g.globalAlpha = clamp(2 - f.t * 2, 0, 1); txt(f.s, f.x, f.y, f.size * Math.min(1, 0.4 + f.t * 6), f.col, 'center', {stroke:'#000', lw:8}); } g.globalAlpha = 1;
+  if (banner && state === 'play') { const b = banner, p = Math.min(1, b.t * 8), a = clamp((b.len - b.t) * 5, 0, 1); g.save(); g.globalAlpha = a; g.translate(440, 225); g.rotate(-0.05); g.scale(2 - p, 2 - p); txt(b.a, 0, 0, 92, b.col, 'center', {stroke:'#1c0300', lw:16}); txt(b.b, 0, 66, 32, '#fff', 'center', {stroke:'#1c0300', lw:9}); g.restore(); }
+  g.restore();
+  if (flash > 0) { g.globalAlpha = flash * 0.6; g.fillStyle = flashCol; g.fillRect(0, 0, W, H); g.globalAlpha = 1; }
+  if (paused) { hits = []; g.fillStyle = 'rgba(0,0,0,.72)'; g.fillRect(0, 0, W, H); txt('PAUSED', 640, 270, 90, '#ffc62e', 'center', {stroke:'#000'}); button(500, 350, 280, 80, 'CONTINUE', togglePause); }
+}
+
+/* ---------- Input ---------- */
+cv.addEventListener('pointerdown', e => {
+  e.preventDefault(); audioInit(); const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * W, y = (e.clientY - r.top) / r.height * H;
+  for (let i = hits.length - 1; i >= 0; i--) { const h = hits[i]; if (x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h) { h.fn(); return; } }
+});
+addEventListener('keydown', e => {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return; audioInit(); const k = e.key.toUpperCase();
+  if (k === 'P' || k === 'ESCAPE') return togglePause(); if (k === 'M') return toggleMute();
+  if (k === ' ' || k === 'ENTER') { e.preventDefault(); if (paused) togglePause(); else if (state === 'challenge') chTap(); else if (state === 'title' || (state === 'result' && result.t > 1)) startNight(); return; }
+  if (state === 'play') { const id = IDS.find(i => ALL[i].key === k); if (id) tapItem(id); }
+});
+addEventListener('blur', () => { if (state === 'play' || state === 'challenge') paused = true; });
+
+let last = 0;
+function frame(n) { const dt = Math.min(0.05, (n - last) / 1000 || 0); last = n; if (!paused) update(dt); render(); requestAnimationFrame(frame); }
+resize(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
